@@ -120,6 +120,10 @@ entry = "Запись"
 
 Other tunables under `[activitywatch]`: `afk_threshold_min`, `merge_gap_sec`, `min_block_duration_sec`, `cluster_gap_sec` (see `config.toml.example`). Under `[sync]`: `initial_sync_days`.
 
+### Alert when syncs stop
+
+Set `url` under `[heartbeat]` to a push monitor (e.g. Uptime Kuma). It is requested after every completed sync, whether or not there were new rows, so the monitor alerts when the sync dies and stays quiet when you are just away from the computer. Don't judge by the age of the last Time Log row: that also goes stale on a day off. Pick a monitor interval longer than your computer normally sleeps.
+
 ## Note enrichment
 
 The `Note` column captures context that isn't already in the window title. It's **opt-in** — leave `note` unset in `[notion.fields]` and the property is never written.

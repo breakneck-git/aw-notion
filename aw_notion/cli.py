@@ -16,6 +16,7 @@ from .blocks import cluster_blocks, compute_focus_blocks
 from .config import load_config
 from .git_context import find_git_branch
 from .health import check_health
+from .heartbeat import send_heartbeat
 from .notion import NotionTimeLogClient, block_dedup_key
 from .state import STATE_PATH, State
 
@@ -323,6 +324,8 @@ def _run_sync(dry_run: bool, since: str | None, debug: bool = False) -> None:
         state.verify_notion = False
         state.save(STATE_PATH)
     log.info("Synced %d new entries%s", new_count, " (dry-run)" if dry_run else "")
+    if not dry_run:
+        send_heartbeat(cfg.heartbeat.url)
 
 
 def _abort_sync(state: State, block, exc: Exception) -> NoReturn:

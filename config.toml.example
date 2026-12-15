@@ -54,6 +54,12 @@ cluster_gap_sec = 1800
 #     "Arc", "Vivaldi", "Comet", "Chrome Canary",
 # ]
 
+# Optional dead-man signal: this URL is requested after every completed sync, so
+# a push monitor on another host (e.g. Uptime Kuma) alerts when syncs stop.
+# Unset = off. The URL usually embeds a secret token: keep it out of git.
+# [heartbeat]
+# url = "https://kuma.example.com/api/push/YOUR_PUSH_TOKEN?status=up&msg=OK"
+
 [sync]
 # How many days to backfill on the very first run (no state.json yet).
 initial_sync_days = 7

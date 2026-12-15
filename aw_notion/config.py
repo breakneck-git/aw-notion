@@ -71,10 +71,17 @@ class SyncConfig:
 
 
 @dataclass
+class HeartbeatConfig:
+    # Requested after every completed sync. "" = off.
+    url: str = ""
+
+
+@dataclass
 class Config:
     notion: NotionConfig
     activitywatch: ActivityWatchConfig = field(default_factory=ActivityWatchConfig)
     sync: SyncConfig = field(default_factory=SyncConfig)
+    heartbeat: HeartbeatConfig = field(default_factory=HeartbeatConfig)
     timezone: str = "UTC"
 
 
@@ -100,5 +107,6 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
         ),
         activitywatch=ActivityWatchConfig(**aw),
         sync=SyncConfig(**s),
+        heartbeat=HeartbeatConfig(**data.get("heartbeat", {})),
         timezone=data.get("timezone", "UTC"),
     )

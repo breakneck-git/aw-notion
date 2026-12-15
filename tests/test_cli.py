@@ -126,6 +126,48 @@ def test_sync_skips_when_health_check_reports_server_down(sync_env, monkeypatch)
     assert sync_env["notion_calls"] == []
 
 
+@pytest.fixture
+def beats(sync_env, monkeypatch):
+    sync_env["cfg"].heartbeat.url = "http://monitor.example/push"
+    sent = []
+    monkeypatch.setattr(cli, "send_heartbeat", sent.append)
+    return sent
+
+
+def test_completed_sync_sends_heartbeat(sync_env, beats):
+    sync()
+    assert beats == ["http://monitor.example/push"]
+
+
+def test_sync_with_nothing_new_still_sends_heartbeat(sync_env, beats, monkeypatch):
+    """The whole point: an idle user must not look like a dead sync."""
+    monkeypatch.setattr(cli, "compute_focus_blocks", lambda *a, **k: [])
+    sync()
+    assert sync_env["notion_calls"] == []
+    assert len(beats) == 1
+
+
+def test_dry_run_sends_no_heartbeat(sync_env, beats):
+    sync(dry_run=True)
+    assert beats == []
+
+
+def test_skipped_sync_sends_no_heartbeat(sync_env, beats, monkeypatch):
+    monkeypatch.setattr(cli, "check_health", lambda aw: False)
+    sync()
+    assert beats == []
+
+
+def test_failed_sync_sends_no_heartbeat(sync_env, beats, monkeypatch):
+    def boom(self, block, tz):
+        raise httpx.ConnectError("no route to host")
+
+    monkeypatch.setattr(cli.NotionTimeLogClient, "create_entry", boom)
+    with pytest.raises(SystemExit):
+        sync()
+    assert beats == []
+
+
 def test_sync_dry_run_skips_notion(sync_env):
     sync(dry_run=True)
     assert sync_env["notion_calls"] == []

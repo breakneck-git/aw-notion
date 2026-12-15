@@ -78,6 +78,8 @@ ActivityWatch REST  ->  compute_focus_blocks  ->  NotionTimeLogClient
 
 9. **Note enrichment is feature-gated and fallback-layered.** `NotionFieldsConfig.note` defaults to `None`; when `None`, `NotionTimeLogClient.create_entry` never writes the Note property regardless of what's on the block. Sources are applied in priority order: (a) `AWEvent.note` is set from ax-watcher bucket in `activitywatch.py`, propagated to `FocusBlock.note` on the first merged event (same pattern as URL backfill), and (b) `cli._run_sync` runs a git reflog fallback (`git_context.find_git_branch`) for any block whose `note is None` AND whose title starts with `~/` or `/`. The fallback is **never** applied on top of an ax-sourced note. `FocusBlock.signature()` does **not** include `note` — it's enrichment, not identity; including it would break idempotency dedup when the note changes retroactively.
 
+10. **Heartbeat only after a completed sync.** `heartbeat.send_heartbeat` requests `[heartbeat] url` as the last step of `_run_sync`: not on dry runs, skipped syncs (aw-server down) or aborted ones. It is the only signal that the sync *itself* stopped (health.py runs inside it). A failed request is a warning without the URL (it embeds a token) and never fails the sync.
+
 ## Config and state
 
 - **Config**: `~/.config/aw-notion/config.toml`. Template at repo root in `config.toml.example`. Loaded by `aw_notion/config.py` into dataclasses. `timezone` is an IANA zone name; `ZoneInfo(cfg.timezone)` is used to localize block start/end before writing to Notion.

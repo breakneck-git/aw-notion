@@ -77,3 +77,12 @@ entry = "Запись"
     assert f.entry == "Запись"
     assert f.start == "Start"  # untouched default
     assert f.app == "App"
+
+
+def test_heartbeat_is_off_by_default_and_read_from_config(tmp_path):
+    cfg_file = tmp_path / "config.toml"
+    base = '[notion]\ntoken = "secret_x"\ntimelog_db = "db-id"\n'
+    cfg_file.write_text(base)
+    assert load_config(cfg_file).heartbeat.url == ""
+    cfg_file.write_text(base + '[heartbeat]\nurl = "http://monitor.example/push"\n')
+    assert load_config(cfg_file).heartbeat.url == "http://monitor.example/push"

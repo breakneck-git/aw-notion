@@ -373,8 +373,10 @@ def test_fetch_existing_keys_skips_entries_without_start(httpx_mock):
         url=f"https://api.notion.com/v1/data_sources/{DS_ID}/query",
         json={
             "results": [
-                {"id": "no-start", "properties": {
-                    "App": {"select": {"name": "Code"}}, "Start": {"date": None}}},
+                {
+                    "id": "no-start",
+                    "properties": {"App": {"select": {"name": "Code"}}, "Start": {"date": None}},
+                },
                 _page("Comet", "2026-04-11T08:00:00.000+00:00"),
             ],
             "has_more": False,

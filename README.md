@@ -133,7 +133,7 @@ To enable: add a rich text column named `Note` (or any name) to your database, t
 Three sources feed it:
 
 1. **Window title** — when a title ends with the app's own name (`Trip to Lisbon — Claude`, `Shopping list - Joplin`), the rest becomes the note. Works out of the box; browsers are skipped, their blocks are identified by URL. An app may shorten long names in its title, and the note is then shortened too.
-2. **aw-watcher-ax** (macOS only, optional) — a separate watcher that reads conversation/chat titles from Claude Desktop and Telegram via the Accessibility API and writes them to a `aw-watcher-ax_<host>` bucket. aw-notion reads from that bucket via timestamp overlap and attaches the context to matching focus blocks. See [aw-watcher-ax](https://github.com/breakneck-git/aw-watcher-ax) for install + config.
+2. **aw-watcher-ax** (macOS only, optional, no longer maintained) — a separate watcher that reads conversation/chat titles from Claude Desktop and Telegram via the Accessibility API and writes them to a `aw-watcher-ax_<host>` bucket. aw-notion reads from that bucket via timestamp overlap and attaches the context to matching focus blocks. You don't need it for Claude Desktop, which shows the chat name in its window title; an existing bucket keeps working. See [aw-watcher-ax](https://github.com/breakneck-git/aw-watcher-ax).
 3. **Git reflog fallback** — for terminal blocks whose title looks like a path (e.g. `~/code/aw-notion`), aw-notion walks `.git/logs/HEAD` and derives `"aw-notion @ main"` from the branch active at the block's end time. Zero-install, works offline, no external watcher needed.
 
 Sources are tried in that order. Blocks without a source leave `Note` empty.

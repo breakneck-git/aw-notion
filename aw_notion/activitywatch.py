@@ -1,4 +1,5 @@
 import logging
+import re
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 
@@ -93,6 +94,20 @@ def _find_url_by_overlap(
     if best_score >= _TITLE_MATCH_MIN:
         return best_url
     return first_overlap_url
+
+
+def _note_from_title(app: str, title: str) -> str | None:
+    """
+    Return X for a window titled "X — App": what is open in the app (a chat, a
+    note, a document). None when the title does not end with the app's own name
+    or holds nothing else.
+    """
+    if not app:
+        return None
+    m = re.fullmatch(rf"(.*\S)\s+[—–-]\s+{re.escape(app)}", title.strip(), re.IGNORECASE)
+    if m is None or m[1].casefold() == app.casefold():
+        return None
+    return m[1]
 
 
 def _find_note_by_overlap(
@@ -239,9 +254,15 @@ class ActivityWatchClient:
                 app = e["data"].get("app") or "Unknown"
                 title = e["data"].get("title") or ""
                 url = None
+                note = None
                 if app.casefold() in browser_set:
                     url = _find_url_by_overlap(web_intervals, ts, win_end, title)
-                note = _find_note_by_overlap(ax_intervals, ts, win_end, app)
+                else:
+                    note = _note_from_title(app, title)
+                # The title belongs to this very event; the ax watcher polls, so
+                # it can miss the start of a chat or lag behind a switch.
+                if note is None:
+                    note = _find_note_by_overlap(ax_intervals, ts, win_end, app)
                 window_events.append(
                     AWEvent(
                         timestamp=ts,

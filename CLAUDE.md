@@ -76,7 +76,7 @@ ActivityWatch REST  ->  compute_focus_blocks  ->  NotionTimeLogClient
 
 8. **Atomic state writes.** `State.save` writes to `state.json.tmp` then `os.replace`s. A SIGKILL mid-write cannot leave a half-written `state.json`.
 
-9. **Note enrichment is feature-gated and fallback-layered.** `NotionFieldsConfig.note` defaults to `None`; when `None`, `NotionTimeLogClient.create_entry` never writes the Note property regardless of what's on the block. Sources are applied in priority order: (a) `AWEvent.note` is set from ax-watcher bucket in `activitywatch.py`, propagated to `FocusBlock.note` on the first merged event (same pattern as URL backfill), and (b) `cli._run_sync` runs a git reflog fallback (`git_context.find_git_branch`) for any block whose `note is None` AND whose title starts with `~/` or `/`. The fallback is **never** applied on top of an ax-sourced note. `FocusBlock.signature()` does **not** include `note` — it's enrichment, not identity; including it would break idempotency dedup when the note changes retroactively.
+9. **Note enrichment is feature-gated and fallback-layered.** `NotionFieldsConfig.note` defaults to `None`; when `None`, `NotionTimeLogClient.create_entry` never writes the Note property regardless of what's on the block. Sources are applied in priority order: (a) `AWEvent.note` is set in `activitywatch.py` from the window title when it ends with the app's name (`_note_from_title`, non-browser apps only), else from the ax-watcher bucket. The title wins because it belongs to the event itself: the ax watcher polls, so one chat would otherwise get pieces with and without a note, and `cluster_blocks` keys on the note. Either is propagated to `FocusBlock.note` on the first merged event (same pattern as URL backfill), and (b) `cli._run_sync` runs a git reflog fallback (`git_context.find_git_branch`) for any block whose `note is None` AND whose title starts with `~/` or `/`. The fallback is **never** applied on top of an existing note. `FocusBlock.signature()` does **not** include `note` — it's enrichment, not identity; including it would break idempotency dedup when the note changes retroactively.
 
 10. **Heartbeat only after a completed sync.** `heartbeat.send_heartbeat` requests `[heartbeat] url` as the last step of `_run_sync`: not on dry runs, skipped syncs (aw-server down) or aborted ones. It is the only signal that the sync *itself* stopped (health.py runs inside it). A failed request is a warning without the URL (it embeds a token) and never fails the sync.
 
@@ -99,7 +99,7 @@ ActivityWatch REST  ->  compute_focus_blocks  ->  NotionTimeLogClient
 | `App` | Select | Application name |
 | `URL` | URL | Optional, set only when block has a URL (browser blocks) |
 | `Sorted` | Checkbox | Always written as `false` |
-| `Note` | Rich text | **Opt-in.** Only written when `notion.fields.note` is set. Source: ax-watcher context or git reflog fallback. Truncated to 2000 chars. |
+| `Note` | Rich text | **Opt-in.** Only written when `notion.fields.note` is set. Source: window title, ax-watcher context or git reflog fallback. Truncated to 2000 chars. |
 
 For non-English Notion databases, override field names in `[notion.fields]` — e.g. `duration_minutes = "Время"`. See `config.toml.example`.
 

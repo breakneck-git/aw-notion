@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 
+import pytest
 import responses
 
 from aw_notion.activitywatch import (
@@ -694,3 +695,61 @@ def test_null_app_and_title_do_not_crash():
     end = datetime(2026, 4, 11, 11, 0, tzinfo=UTC)
     window_events, _ = ActivityWatchClient().get_all_events(start, end)
     assert (window_events[0].app, window_events[0].title) == ("Unknown", "")
+
+
+def _window_note(app: str, title: str, *, ax_context: str | None = None) -> str | None:
+    """Note that one window event gets, optionally with an overlapping ax event."""
+    at = "2026-04-11T10:00:00.000000+00:00"
+    buckets = dict(BUCKETS)
+    window = [{"id": 1, "timestamp": at, "duration": 300.0, "data": {"app": app, "title": title}}]
+    responses.add(responses.GET, f"{BASE}/buckets/aw-watcher-window_testhost/events", json=window)
+    responses.add(responses.GET, f"{BASE}/buckets/aw-watcher-afk_testhost/events", json=[])
+    if ax_context is not None:
+        buckets["aw-watcher-ax_testhost"] = {"type": "currentwindow"}
+        ax = [
+            {
+                "id": 20,
+                "timestamp": at,
+                "duration": 120.0,
+                "data": {"app": app, "context": ax_context},
+            }
+        ]
+        responses.add(responses.GET, f"{BASE}/buckets/aw-watcher-ax_testhost/events", json=ax)
+    responses.add(responses.GET, f"{BASE}/buckets", json=buckets)
+    events, _ = ActivityWatchClient().get_all_events(
+        datetime(2026, 4, 11, 10, 0, tzinfo=UTC), datetime(2026, 4, 11, 11, 0, tzinfo=UTC)
+    )
+    return events[0].note
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    ("app", "title", "note"),
+    [
+        ("Claude", "Trip to Lisbon — Claude", "Trip to Lisbon"),
+        ("Joplin", "Shopping list - Joplin", "Shopping list"),
+        ("Notes", "Budget – notes", "Budget"),
+        ("Claude", "A — B — Claude", "A — B"),
+        ("Claude", "Claude", None),
+        ("Claude", "Claude — Claude", None),
+        ("Claude", " — Claude", None),
+        ("Code", "main.py — Claude", None),
+        ("Code", "Unicode", None),
+        ("", "Trip — ", None),
+    ],
+)
+def test_note_from_window_title_that_ends_with_app_name(app, title, note):
+    assert _window_note(app, title) == note
+
+
+@responses.activate
+def test_browser_title_is_not_a_note():
+    """A browser block is identified by its URL; the page title is no context."""
+    assert _window_note("Google Chrome", "Example page - Google Chrome") is None
+
+
+@responses.activate
+def test_window_title_note_wins_over_ax_context():
+    """The ax watcher polls, so it misses the start of a chat and can lag on a
+    switch; the title belongs to the event itself. One chat must not get two notes."""
+    assert _window_note("Claude", "New chat — Claude", ax_context="Old chat") == "New chat"

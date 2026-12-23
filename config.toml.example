@@ -20,7 +20,7 @@ timelog_db = "YOUR_NOTION_DATABASE_ID"
 #
 # `note` is opt-in — leave it commented out (or set to an empty string) to
 # skip the Note property entirely. Set it to the name of a rich_text column
-# on your DB to enable note enrichment from aw-watcher-ax and git reflog.
+# on your DB to enable note enrichment from window titles, aw-watcher-ax and git reflog.
 # [notion.fields]
 # entry            = "Entry"
 # start            = "Start"

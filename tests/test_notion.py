@@ -6,7 +6,7 @@ import httpx
 
 from aw_notion.blocks import FocusBlock
 from aw_notion.config import NotionFieldsConfig
-from aw_notion.notion import NotionTimeLogClient
+from aw_notion.notion import ExistingRow, NotionTimeLogClient
 
 DB_ID = "00000000-0000-0000-0000-000000000000"
 DS_ID = "11111111-1111-1111-1111-111111111111"
@@ -258,7 +258,7 @@ def test_create_entry_title_truncated_at_100_chars(httpx_mock):
 
 
 # =====================================================================
-# fetch_existing_keys — the --since/backfill Notion-side dedup path.
+# fetch_existing_rows — the --since/backfill Notion-side dedup path.
 # notion_client v3 (API 2025-09-03) queries data sources, not databases, so the
 # client first resolves the DB's data source then POSTs to data_sources/query.
 # This path was previously only mocked away in test_cli (FakeNotion); these
@@ -284,7 +284,7 @@ def _page(app, start_iso):
     }
 
 
-def test_fetch_existing_keys_normalizes_to_utc_minute(httpx_mock):
+def test_fetch_existing_rows_normalizes_to_utc_minute(httpx_mock):
     """Key is (lowercased app, UTC start truncated to minute). The UTC
     normalization is load-bearing: an entry stored with a non-UTC offset must
     produce the same key as the recomputed block, so a timezone-config change
@@ -304,14 +304,34 @@ def test_fetch_existing_keys_normalizes_to_utc_minute(httpx_mock):
         status_code=200,
     )
     client = NotionTimeLogClient(TOKEN, DB_ID)
-    keys = client.fetch_existing_keys(datetime(2026, 4, 11, 0, 0, tzinfo=UTC))
-    assert keys == {
+    rows = client.fetch_existing_rows(datetime(2026, 4, 11, 0, 0, tzinfo=UTC))
+    assert {r.key for r in rows} == {
         ("comet", "2026-04-11T07:30:00+00:00"),
         ("code", "2026-04-11T09:00:00+00:00"),
     }
 
 
-def test_fetch_existing_keys_paginates(httpx_mock):
+def test_fetch_existing_rows_carries_page_id_and_title(httpx_mock):
+    """Both are what tells two rows with the same key apart."""
+    _mock_ds_lookup(httpx_mock)
+    page = _page("Claude", "2026-04-11T09:00:00.000+00:00")
+    page["properties"]["Entry"] = {
+        "title": [{"plain_text": "chat "}, {"plain_text": "A"}],
+    }
+    httpx_mock.add_response(
+        method="POST",
+        url=f"https://api.notion.com/v1/data_sources/{DS_ID}/query",
+        json={"results": [page], "has_more": False},
+        status_code=200,
+    )
+    client = NotionTimeLogClient(TOKEN, DB_ID)
+    rows = client.fetch_existing_rows(datetime(2026, 4, 11, 0, 0, tzinfo=UTC))
+    assert rows == [
+        ExistingRow(page["id"], ("claude", "2026-04-11T09:00:00+00:00"), "chat A"),
+    ]
+
+
+def test_fetch_existing_rows_paginates(httpx_mock):
     """has_more=True drives a second query carrying the next_cursor."""
     _mock_ds_lookup(httpx_mock)
     httpx_mock.add_response(
@@ -335,15 +355,15 @@ def test_fetch_existing_keys_paginates(httpx_mock):
         status_code=200,
     )
     client = NotionTimeLogClient(TOKEN, DB_ID)
-    keys = client.fetch_existing_keys(datetime(2026, 4, 11, 0, 0, tzinfo=UTC))
-    assert ("comet", "2026-04-11T08:00:00+00:00") in keys
-    assert ("code", "2026-04-11T09:00:00+00:00") in keys
+    rows = client.fetch_existing_rows(datetime(2026, 4, 11, 0, 0, tzinfo=UTC))
+    assert ("comet", "2026-04-11T08:00:00+00:00") in {r.key for r in rows}
+    assert ("code", "2026-04-11T09:00:00+00:00") in {r.key for r in rows}
     posts = [r for r in httpx_mock.get_requests() if r.method == "POST"]
     assert len(posts) == 2
     assert json.loads(posts[1].content)["start_cursor"] == "CURSOR-2"
 
 
-def test_fetch_existing_keys_filter_uses_start_field_and_on_or_after(httpx_mock):
+def test_fetch_existing_rows_filter_uses_start_field_and_on_or_after(httpx_mock):
     """The query filters on the configured Start field, on_or_after the window
     start in UTC ISO."""
     _mock_ds_lookup(httpx_mock)
@@ -359,13 +379,13 @@ def test_fetch_existing_keys_filter_uses_start_field_and_on_or_after(httpx_mock)
         url=f"https://api.notion.com/v1/data_sources/{DS_ID}/query",
     )
     client = NotionTimeLogClient(TOKEN, DB_ID)
-    client.fetch_existing_keys(datetime(2026, 4, 11, 5, 0, tzinfo=UTC))
+    client.fetch_existing_rows(datetime(2026, 4, 11, 5, 0, tzinfo=UTC))
     f = captured["body"]["filter"]
     assert f["property"] == "Start"
     assert f["date"]["on_or_after"] == "2026-04-11T05:00:00+00:00"
 
 
-def test_fetch_existing_keys_skips_entries_without_start(httpx_mock):
+def test_fetch_existing_rows_skips_entries_without_start(httpx_mock):
     """A row whose Start date is null is skipped, not crashed on."""
     _mock_ds_lookup(httpx_mock)
     httpx_mock.add_response(
@@ -384,11 +404,11 @@ def test_fetch_existing_keys_skips_entries_without_start(httpx_mock):
         status_code=200,
     )
     client = NotionTimeLogClient(TOKEN, DB_ID)
-    keys = client.fetch_existing_keys(datetime(2026, 4, 11, 0, 0, tzinfo=UTC))
-    assert keys == {("comet", "2026-04-11T08:00:00+00:00")}
+    rows = client.fetch_existing_rows(datetime(2026, 4, 11, 0, 0, tzinfo=UTC))
+    assert {r.key for r in rows} == {("comet", "2026-04-11T08:00:00+00:00")}
 
 
-def test_fetch_existing_keys_uses_data_source_query_not_database(httpx_mock):
+def test_fetch_existing_rows_uses_data_source_query_not_database(httpx_mock):
     """Regression guard: notion_client v3 dropped databases.query. Resolving the
     data source and hitting data_sources/{id}/query is what keeps this working —
     if it reverts to databases/{id}/query, Notion returns 400 and this fails."""
@@ -400,7 +420,7 @@ def test_fetch_existing_keys_uses_data_source_query_not_database(httpx_mock):
         status_code=200,
     )
     client = NotionTimeLogClient(TOKEN, DB_ID)
-    client.fetch_existing_keys(datetime(2026, 4, 11, 0, 0, tzinfo=UTC))
+    client.fetch_existing_rows(datetime(2026, 4, 11, 0, 0, tzinfo=UTC))
     urls = [str(r.url) for r in httpx_mock.get_requests()]
     assert any(f"/data_sources/{DS_ID}/query" in u for u in urls)
     assert not any("/databases/" in u and "/query" in u for u in urls)

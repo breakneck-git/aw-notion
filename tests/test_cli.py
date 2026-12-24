@@ -16,7 +16,7 @@ from aw_notion.config import (
     NotionConfig,
     SyncConfig,
 )
-from aw_notion.notion import block_dedup_key
+from aw_notion.notion import ExistingRow, block_dedup_key
 
 
 def test_acquire_lock_succeeds_when_free(tmp_path):
@@ -83,11 +83,12 @@ def sync_env(tmp_path, monkeypatch):
             captured["notion_calls"].append(block)
             return "page-xyz"
 
-        def fetch_existing_keys(self, start_utc):
-            captured["existing_keys_queried_from"] = start_utc
+        def fetch_existing_rows(self, start_utc):
+            captured["existing_rows_queried_from"] = start_utc
             if captured.get("seed_existing"):
-                return {block_dedup_key("Code", captured["event_ts"])}
-            return set()
+                key = block_dedup_key("Code", captured["event_ts"])
+                return [ExistingRow("page-old", key, "test.py")]
+            return []
 
     monkeypatch.setattr(cli, "ActivityWatchClient", FakeAW)
     monkeypatch.setattr(cli, "NotionTimeLogClient", FakeNotion)
@@ -198,7 +199,7 @@ def test_sync_since_skips_entries_already_in_notion(sync_env):
     sync(since="2026-04-05T00:00:00")
     assert sync_env["notion_calls"] == [], "existing Notion entry must be skipped, not duplicated"
     # The Notion-side dedup query was scoped to the --since window start.
-    assert sync_env["existing_keys_queried_from"] == datetime(2026, 4, 5, 0, 0, tzinfo=UTC)
+    assert sync_env["existing_rows_queried_from"] == datetime(2026, 4, 5, 0, 0, tzinfo=UTC)
 
 
 def test_sync_since_creates_when_absent(sync_env):
@@ -307,8 +308,8 @@ def test_sync_runs_git_fallback_for_path_like_titles(tmp_path, monkeypatch):
             blocks.append(block)
             return f"page-{len(blocks)}"
 
-        def fetch_existing_keys(self, start_utc):
-            return set()
+        def fetch_existing_rows(self, start_utc):
+            return []
 
     def fake_find_git_branch(path, block_end):
         git_calls.append(path)
@@ -375,8 +376,8 @@ def test_sync_git_fallback_does_not_override_existing_note(tmp_path, monkeypatch
             blocks.append(block)
             return "page-xyz"
 
-        def fetch_existing_keys(self, start_utc):
-            return set()
+        def fetch_existing_rows(self, start_utc):
+            return []
 
     def fake_find_git_branch(path, block_end):
         nonlocal git_called
@@ -539,8 +540,8 @@ def clipping_env(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "load_config", lambda: cfg)
     monkeypatch.setattr(cli, "STATE_PATH", tmp_path / "state.json")
     monkeypatch.setattr(cli, "LOCK_PATH", tmp_path / "sync.lock")
-    # fail: {app: exception} raised once for that app's next create_entry.
-    # lost_response: apps whose POST lands in Notion but whose reply is lost.
+    # fail: {app or title: exception} raised once for its next create_entry.
+    # lost_response: apps or titles whose POST lands in Notion but whose reply is lost.
     env = {
         "events": [],
         "afk": [],
@@ -559,22 +560,23 @@ def clipping_env(tmp_path, monkeypatch):
 
         def create_entry(self, block, tz):
             env["attempts"].append(block.app)
-            exc = env["fail"].pop(block.app, None)
+            exc = env["fail"].pop(block.app, None) or env["fail"].pop(block.title, None)
             if exc is not None:
                 raise exc
             env["created"].append(block)
-            if block.app in env["lost_response"]:
-                env["lost_response"].discard(block.app)
-                raise RequestTimeoutError()
+            for name in (block.app, block.title):
+                if name in env["lost_response"]:
+                    env["lost_response"].discard(name)
+                    raise RequestTimeoutError()
             return f"page-{len(env['created'])}"
 
-        def fetch_existing_keys(self, start_utc):
+        def fetch_existing_rows(self, start_utc):
             env["keys_queried"].append(start_utc)
-            return {
-                block_dedup_key(b.app, b.start_utc)
-                for b in env["created"]
+            return [
+                ExistingRow(f"page-{i}", block_dedup_key(b.app, b.start_utc), b.title)
+                for i, b in enumerate(env["created"], 1)
                 if b.start_utc >= start_utc
-            }
+            ]
 
     def make_aw(*a, **k):
         return ClippingAW(env["events"], env["clock"], env["afk"])
@@ -757,3 +759,113 @@ def test_since_fetch_reaches_back_a_full_cluster_gap(sync_env):
     sync(dry_run=True, since="2026-04-05T00:00:00")
     expected = datetime(2026, 4, 5, 0, 0, tzinfo=UTC)
     assert sync_env["aw_start"] == expected - timedelta(seconds=1800) - cli.FETCH_MARGIN
+
+
+# ---------------------------------------------------------------------------
+# Two activities of one app starting in the same minute share a dedup key.
+# ---------------------------------------------------------------------------
+def _same_minute_chats(env):
+    """Chat A: a 5 s glance at 09:00:05, then the real work later. Chat B:
+    starts at 09:00:10. Both rows start in minute 09:00."""
+
+    def at(minute, second=0):
+        return T0 + timedelta(minutes=minute, seconds=second)
+
+    env["cfg"].activitywatch.cluster_gap_sec = 1800
+    env["events"] += [
+        ("Claude", "chat A", at(0, 5), at(0, 10)),
+        ("Claude", "chat B", at(0, 10), at(10)),
+        ("Claude", "chat A", at(10), at(20)),
+    ]
+
+
+def _titles(env):
+    return sorted(b.title for b in env["created"])
+
+
+def test_failed_write_does_not_hide_a_block_behind_a_known_row(clipping_env):
+    """Seen live: chat B was already written, the write of chat A failed on the
+    network, and the retry took B's row for A's — A was lost for good."""
+    env = clipping_env
+    _same_minute_chats(env)
+    env["fail"]["chat A"] = httpx.ConnectError("no network")
+    # A failure stops the run, so let B through first: A is still open at 09:45.
+    env["events"].append(
+        ("Claude", "chat A", T0 + timedelta(minutes=20), T0 + timedelta(minutes=25))
+    )
+    _sync_at(env, T0 + timedelta(minutes=45))
+    assert _titles(env) == ["chat B"]
+    with pytest.raises(SystemExit):
+        _sync_at(env, T0 + timedelta(minutes=60))
+    _sync_at(env, T0 + timedelta(minutes=75))
+    assert _titles(env) == ["chat A", "chat B"]
+
+
+def test_landed_write_absorbs_only_its_own_block(clipping_env):
+    """The response to chat A was lost but the row landed: the retry must not
+    write A again, and must still write B, which shares its minute."""
+    env = clipping_env
+    _same_minute_chats(env)
+    env["lost_response"].add("chat A")
+    with pytest.raises(SystemExit):
+        _sync_at(env, T0 + timedelta(minutes=60))
+    _sync_at(env, T0 + timedelta(minutes=75))
+    assert _titles(env) == ["chat A", "chat B"]
+
+
+def test_backfill_without_state_restores_only_the_missing_row(clipping_env):
+    """--since past the state window: only chat B is in Notion, listed second
+    among the blocks, and still it is A that gets written."""
+    env = clipping_env
+    _same_minute_chats(env)
+    env["created"].append(
+        FocusBlock(
+            app="Claude",
+            title="chat B",
+            start_utc=T0 + timedelta(seconds=10),
+            end_utc=T0 + timedelta(minutes=10),
+            active_seconds=590,
+        )
+    )
+    env["clock"]["now"] = T0 + timedelta(minutes=60)
+    sync(since=(T0 - timedelta(minutes=5)).isoformat())
+    assert _titles(env) == ["chat A", "chat B"]
+
+
+def test_backfill_accepts_a_row_whose_title_was_rewritten(clipping_env):
+    """A merge outside aw-notion may rewrite a row's title; the row still
+    stands for the block that starts in its minute."""
+    env = clipping_env
+    env["events"].append(("Claude", "chat A", T0, T0 + timedelta(minutes=10)))
+    env["created"].append(
+        FocusBlock(
+            app="Claude",
+            title="renamed by a merge",
+            start_utc=T0,
+            end_utc=T0 + timedelta(minutes=10),
+            active_seconds=600,
+        )
+    )
+    env["clock"]["now"] = T0 + timedelta(minutes=60)
+    sync(since=(T0 - timedelta(minutes=5)).isoformat())
+    assert _titles(env) == ["renamed by a merge"]
+
+
+def test_landed_write_stays_known_while_an_older_block_is_open(clipping_env):
+    """The verify pass runs once. An activity still open from before the landed
+    row keeps that row's block in the commit range of later syncs, so it has to
+    be remembered, or the next plain sync writes it again."""
+    env = clipping_env
+    env["cfg"].activitywatch.cluster_gap_sec = 1800
+    for minute in range(0, 100, 20):
+        start = T0 + timedelta(minutes=minute)
+        env["events"].append(("Claude", "long chat", start, start + timedelta(minutes=5)))
+    env["events"].append(
+        ("Claude", "chat A", T0 + timedelta(minutes=5), T0 + timedelta(minutes=15))
+    )
+    env["lost_response"].add("chat A")
+    with pytest.raises(SystemExit):
+        _sync_at(env, T0 + timedelta(minutes=50))
+    _sync_at(env, T0 + timedelta(minutes=65))
+    _sync_at(env, T0 + timedelta(minutes=80))
+    assert _titles(env) == ["chat A"]

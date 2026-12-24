@@ -17,7 +17,7 @@ from .config import load_config
 from .git_context import find_git_branch
 from .health import check_health
 from .heartbeat import send_heartbeat
-from .notion import NotionTimeLogClient, block_dedup_key
+from .notion import NotionTimeLogClient, match_existing_rows
 from .state import STATE_PATH, State
 
 logging.basicConfig(
@@ -264,24 +264,32 @@ def _run_sync(dry_run: bool, since: str | None, debug: bool = False) -> None:
 
     # Backfill (--since / first run) reaches past the state prune window, so
     # signature-based dedup can't see entries already in Notion and would
-    # recreate them as duplicates. Pull existing keys straight from Notion and
+    # recreate them as duplicates. Pull existing rows straight from Notion and
     # gate creation on them too. Read-only, so we run it even in dry-run (for an
     # honest "would create" count). Skipped on plain incremental syncs — state
     # dedup covers the 30-min rewind and we avoid a query every 15 minutes.
     # Same query after a failed write that may have landed anyway (#5).
-    existing_keys: set[tuple[str, str]] = set()
+    in_notion: dict[str, str] = {}
     if backfill or state.verify_notion:
-        existing_keys = notion.fetch_existing_keys(commit_from)
-        log.info("Notion dedup: %d existing entries in window", len(existing_keys))
+        rows = notion.fetch_existing_rows(commit_from)
+        log.info("Notion dedup: %d existing entries in window", len(rows))
+        known_pages = {sig: entry.get("page_id") for sig, entry in state.notion_entries.items()}
+        in_notion = match_existing_rows(blocks, rows, known_pages)
 
     tz = ZoneInfo(cfg.timezone)
     new_count = 0
 
     for block in blocks:
         sig = block.signature()
-        already_synced = sig in state.notion_entries
-        already_in_notion = block_dedup_key(block.app, block.start_utc) in existing_keys
-        if already_synced or already_in_notion:
+        if sig in state.notion_entries:
+            continue
+        if sig in in_notion:
+            # Remember it: this query is not repeated on the next plain sync,
+            # which may still have the block in range.
+            state.notion_entries[sig] = {
+                "page_id": in_notion[sig],
+                "created_at": datetime.now(tz=UTC).isoformat(),
+            }
             continue
 
         if dry_run:

@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
@@ -15,20 +16,54 @@ def block_dedup_key(app: str, start_utc: datetime) -> tuple[str, str]:
     backfills against Notion's actual contents (signature-based state dedup
     only covers a short prune window).
 
-    Title is deliberately excluded:
-    - (app, minute) is collision-free for the entries we create. Window events
-      never overlap (one focused window at a time) and a *kept* block spans at
-      least `min_duration_sec` (≥2 min wall), so two kept blocks of the same
-      app almost always start in different minutes. Exception: a row is a
-      cluster of pieces (`cluster_blocks`) and its first piece may be short, so
-      two rows of one app with different titles can start in the same minute;
-      only a backfill/verify pass could then skip the second. Rare, accepted.
-    - Keying on title would *introduce* a failure: the Pipedream merge rewrites
-      a merged entry's Entry/title, so a re-synced block's recomputed title can
-      diverge from what Notion stores, and the entry would be recreated as a
-      duplicate. The loose key avoids that."""
+    The key is not unique: a row is a cluster of pieces (`cluster_blocks`) whose
+    first piece may last seconds, so two activities of one app can start in the
+    same minute. Title is still left out of it, because a merge outside
+    aw-notion may rewrite a row's title and the entry would come back as a
+    duplicate. `match_existing_rows` resolves shared keys instead."""
     minute = start_utc.astimezone(UTC).replace(second=0, microsecond=0)
     return ((app or "").lower(), minute.isoformat())
+
+
+def entry_title(block: FocusBlock) -> str:
+    return block.title[:100]
+
+
+@dataclass(frozen=True)
+class ExistingRow:
+    """A Time Log row already in Notion, as far as dedup needs it."""
+
+    page_id: str
+    key: tuple[str, str]
+    title: str
+
+
+def match_existing_rows(
+    blocks: list[FocusBlock],
+    rows: list[ExistingRow],
+    known_pages: dict[str, str | None],
+) -> dict[str, str]:
+    """Find which of `blocks` are in Notion already: {block signature: page id}.
+
+    `known_pages` maps the signatures in local state to their page ids. A row
+    stands for one block only: rows of blocks known from state are taken, and
+    each row left goes to a block with its key, by title first. A title match is
+    not required, since a merge outside aw-notion may have rewritten it."""
+    unknown = [b for b in blocks if b.signature() not in known_pages]
+    taken = {known_pages.get(b.signature()) for b in blocks}
+    free = [r for r in rows if r.page_id not in taken]
+    matched: dict[str, str] = {}
+    for by_title in (True, False):
+        for block in unknown:
+            if block.signature() in matched:
+                continue
+            key = block_dedup_key(block.app, block.start_utc)
+            for row in free:
+                if row.key == key and (not by_title or row.title == entry_title(block)):
+                    matched[block.signature()] = row.page_id
+                    free.remove(row)
+                    break
+    return matched
 
 
 class NotionTimeLogClient:
@@ -44,7 +79,7 @@ class NotionTimeLogClient:
         self._ds_id: str | None = None
 
     def create_entry(self, block: FocusBlock, tz: ZoneInfo) -> str:
-        title = block.title[:100]
+        title = entry_title(block)
         f = self.fields
 
         properties: dict = {
@@ -81,13 +116,13 @@ class NotionTimeLogClient:
             self._ds_id = sources[0]["id"]
         return self._ds_id
 
-    def fetch_existing_keys(self, start_utc: datetime) -> set[tuple[str, str]]:
-        """Return {block_dedup_key(app, start)} for every Time Log entry whose
-        Start is on/after `start_utc`. Lets `--since`/initial backfills skip
-        entries that already exist in Notion even when their signatures have
-        been pruned from local state. Read-only; paginates the full window."""
+    def fetch_existing_rows(self, start_utc: datetime) -> list[ExistingRow]:
+        """Return every Time Log entry whose Start is on/after `start_utc`.
+        Lets `--since`/initial backfills skip entries that already exist in
+        Notion even when their signatures have been pruned from local state.
+        Read-only; paginates the full window."""
         f = self.fields
-        keys: set[tuple[str, str]] = set()
+        rows: list[ExistingRow] = []
         ds_id = self._timelog_data_source_id()
         cursor: str | None = None
         while True:
@@ -110,8 +145,10 @@ class NotionTimeLogClient:
                 dt = datetime.fromisoformat(start_raw)
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=UTC)
-                keys.add(block_dedup_key(app, dt))
+                title_parts = (props.get(f.entry) or {}).get("title") or []
+                title = "".join(part.get("plain_text") or "" for part in title_parts)
+                rows.append(ExistingRow(page["id"], block_dedup_key(app, dt), title))
             if not resp.get("has_more"):
                 break
             cursor = resp.get("next_cursor")
-        return keys
+        return rows

@@ -234,6 +234,17 @@ def test_duplicate_overlapping_afk_events_are_counted_once():
     assert [round(b.active_seconds) for b in blocks] == [1200]
 
 
+def test_shorter_copy_of_an_event_does_not_pull_the_end_back():
+    # aw-server can return two copies of one window event, long then short.
+    events = [
+        win(0, 774, "Claude", "chat"),
+        win(0, 6, "Claude", "chat"),
+    ]
+    blocks = compute_focus_blocks(events, [])
+    assert len(blocks) == 1
+    assert blocks[0].end_utc == dt(774)
+
+
 # --- cluster_blocks: glue pieces of one activity split by short interruptions ---
 
 

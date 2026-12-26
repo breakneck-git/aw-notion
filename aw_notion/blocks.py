@@ -141,7 +141,8 @@ def compute_focus_blocks(
             flush(cur)
             cur = new_block(event, ev_active)
         elif same and gap_sec <= merge_gap_sec:  # (b) same activity → extend
-            cur.end_utc = event.timestamp + timedelta(seconds=event.duration)
+            # max: aw-server may return a shorter copy of the same event second
+            cur.end_utc = max(cur.end_utc, event.timestamp + timedelta(seconds=event.duration))
             cur.active_seconds += ev_active
             if cur.url is None and event.url is not None:
                 cur.url = event.url

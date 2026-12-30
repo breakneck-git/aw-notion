@@ -118,7 +118,9 @@ duration_minutes = "Время"
 entry = "Запись"
 ```
 
-Other tunables under `[activitywatch]`: `afk_threshold_min`, `merge_gap_sec`, `min_block_duration_sec`, `cluster_gap_sec` (see `config.toml.example`). Under `[sync]`: `initial_sync_days`.
+**Calls.** You rarely touch the mouse or keyboard on a call, so silence there is not treated as AFK. A call is recognised by its window title or URL (Yandex Telemost, Zoom and Google Meet in a browser by default, see `call_patterns`) and lasts while that window comes back to the front within 30 minutes, even if you listen from another window. The minutes go to the window in front. A silence of over 2 hours still counts as AFK. Known gap: calls in apps whose window title does not show them are not recognised.
+
+Other tunables under `[activitywatch]`: `afk_threshold_min`, `merge_gap_sec`, `min_block_duration_sec`, `cluster_gap_sec`, `call_patterns`, `call_gap_sec` (see `config.toml.example`). Under `[sync]`: `initial_sync_days`.
 
 ### Alert when syncs stop
 

@@ -4,6 +4,8 @@ from aw_notion.blocks import (
     AFKEvent,
     AWEvent,
     FocusBlock,
+    afk_without_calls,
+    call_spans,
     cluster_blocks,
     compute_focus_blocks,
 )
@@ -325,3 +327,70 @@ def test_cluster_interleaved_activities_sorted_by_start():
 def test_cluster_gap_zero_keeps_blocks_as_is():
     blocks = [blk(0, 180, "Claude"), blk(240, 180, "Claude")]
     assert cluster_blocks(blocks, gap_sec=0) == blocks
+
+
+CALL = [r"^Call in progress", r"meet\.example\.com/\w+"]
+
+
+def _minutes_with_calls(events, afk_events):
+    spans = call_spans(events, CALL, gap_sec=1800)
+    blocks = compute_focus_blocks(events, afk_without_calls(afk_events, spans), min_duration_sec=0)
+    return {(b.app, b.title): b.active_minutes() for b in blocks}
+
+
+def test_silence_on_a_call_window_counts():
+    events = [win(0, 1200, "Browser", "Call in progress"), win(1200, 600, "Code", "a.py")]
+    assert _minutes_with_calls(events, [afk(60, 1000)]) == {
+        ("Browser", "Call in progress"): 20,
+        ("Code", "a.py"): 10,
+    }
+
+
+def test_call_is_recognised_by_url_too():
+    events = [win(0, 1200, "Browser", "Weekly", url="https://meet.example.com/abc")]
+    assert _minutes_with_calls(events, [afk(0, 1200)]) == {("Browser", "Weekly"): 20}
+
+
+def test_silence_in_another_window_counts_while_the_call_goes_on():
+    """The user switches away from the call and only listens; the call window
+    seen again within the gap proves the call was still on."""
+    events = [
+        win(0, 300, "Browser", "Call in progress"),
+        win(300, 900, "Notes", "agenda"),
+        win(1200, 60, "Browser", "CALL IN PROGRESS"),
+    ]
+    assert _minutes_with_calls(events, [afk(300, 900)])[("Notes", "agenda")] == 15
+
+
+def test_silence_after_the_last_sight_of_the_call_is_still_away():
+    events = [win(0, 300, "Browser", "Call in progress"), win(300, 900, "Notes", "agenda")]
+    assert ("Notes", "agenda") not in _minutes_with_calls(events, [afk(300, 900)])
+
+
+def test_two_calls_further_apart_than_the_gap_are_not_joined():
+    events = [
+        win(0, 300, "Browser", "Call in progress"),
+        win(300, 1860, "Notes", "agenda"),
+        win(2160, 300, "Browser", "Call in progress"),
+    ]
+    assert ("Notes", "agenda") not in _minutes_with_calls(events, [afk(300, 1860)])
+
+
+def test_afk_around_a_call_is_only_cut_where_the_call_was():
+    events = [
+        win(0, 600, "Code", "a.py"),
+        win(600, 600, "Browser", "Call in progress"),
+        win(1200, 600, "Code", "b.py"),
+    ]
+    assert _minutes_with_calls(events, [afk(0, 1800)]) == {("Browser", "Call in progress"): 10}
+
+
+def test_call_tab_left_open_for_hours_is_away():
+    """Overlapping copies of one AFK span must not hide its real length."""
+    events = [win(0, 8 * 3600, "Browser", "Call in progress")]
+    copies = [afk(s, 3600) for s in range(0, 8 * 3600, 1800)]
+    assert _minutes_with_calls(events, copies) == {}
+
+
+def test_no_patterns_no_calls():
+    assert call_spans([win(0, 1200, "Browser", "Call in progress")], [], gap_sec=1800) == []

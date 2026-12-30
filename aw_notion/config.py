@@ -18,6 +18,18 @@ DEFAULT_BROWSER_APPS: tuple[str, ...] = (
     "Chrome Canary",
 )
 
+# Regexes for a window title or URL that is there only while a call is on. The
+# microphone one is what a Russian-language Chromium adds to any tab using it.
+DEFAULT_CALL_PATTERNS: tuple[str, ...] = (
+    r"звонок в яндекс телемосте",
+    r"идёт звонок · яндекс телемост",
+    r"включена запись с микрофона",
+    r"^zoom meeting",
+    r"конференция zoom",
+    r"zoom\.us/wc/\d",
+    r"meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}",
+)
+
 
 @dataclass
 class NotionFieldsConfig:
@@ -49,6 +61,10 @@ class ActivityWatchConfig:
     # A row is written only after this long without the activity. 0 = off.
     cluster_gap_sec: int = 1800
     browser_apps: list[str] = field(default_factory=lambda: list(DEFAULT_BROWSER_APPS))
+    # No input during a call is not AFK. A call lasts while its window comes
+    # back to the front within call_gap_sec. No patterns = off.
+    call_patterns: list[str] = field(default_factory=lambda: list(DEFAULT_CALL_PATTERNS))
+    call_gap_sec: int = 1800
 
 
 @dataclass

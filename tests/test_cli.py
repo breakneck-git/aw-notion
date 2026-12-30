@@ -18,6 +18,8 @@ from aw_notion.config import (
 )
 from aw_notion.notion import ExistingRow, block_dedup_key
 
+CALL_GAP = timedelta(seconds=ActivityWatchConfig().call_gap_sec)
+
 
 def test_acquire_lock_succeeds_when_free(tmp_path):
     lock = tmp_path / "sync.lock"
@@ -188,7 +190,7 @@ def test_sync_since_overrides_start(sync_env):
     sync(dry_run=True, since="2026-04-05T00:00:00")
     expected = datetime(2026, 4, 5, 0, 0, tzinfo=UTC)
     # Fetch reaches merge_gap(+margin) earlier so boundary blocks aren't clipped.
-    assert sync_env["aw_start"] == expected - timedelta(seconds=180) - cli.FETCH_MARGIN
+    assert sync_env["aw_start"] == expected - timedelta(seconds=180) - CALL_GAP - cli.FETCH_MARGIN
 
 
 def test_sync_since_skips_entries_already_in_notion(sync_env):
@@ -758,7 +760,7 @@ def test_since_fetch_reaches_back_a_full_cluster_gap(sync_env):
     sync_env["cfg"].activitywatch.cluster_gap_sec = 1800
     sync(dry_run=True, since="2026-04-05T00:00:00")
     expected = datetime(2026, 4, 5, 0, 0, tzinfo=UTC)
-    assert sync_env["aw_start"] == expected - timedelta(seconds=1800) - cli.FETCH_MARGIN
+    assert sync_env["aw_start"] == expected - timedelta(seconds=1800) - CALL_GAP - cli.FETCH_MARGIN
 
 
 # ---------------------------------------------------------------------------
@@ -869,3 +871,41 @@ def test_landed_write_stays_known_while_an_older_block_is_open(clipping_env):
     _sync_at(env, T0 + timedelta(minutes=65))
     _sync_at(env, T0 + timedelta(minutes=80))
     assert _titles(env) == ["chat A"]
+
+
+CALL_TITLE = "Звонок в Яндекс Телемосте, включена запись с микрофона – Chromium"
+
+
+def test_silent_call_with_a_switched_tab_is_written_once_and_whole(clipping_env):
+    """Listening in another window: whether that silence was the call is known
+    only when the call window shows up again, so nothing it can change may be
+    written before that — else the row is stored short or twice."""
+    env = clipping_env
+    m = lambda n: T0 + timedelta(minutes=n)  # noqa: E731
+    env["events"] += [
+        ("Telegram", "chat", m(-10), m(-1)),
+        ("Chromium", CALL_TITLE, m(0), m(10)),
+        ("Telegram", "chat", m(10), m(38)),
+        ("Chromium", CALL_TITLE, m(38), m(45)),
+        ("Code", "a.py", m(45), m(60)),
+    ]
+    env["clock"]["now"] = m(-15)
+    sync()
+    env["afk"].append((m(3), m(38)))
+    for minutes in range(0, 180, 15):
+        _sync_at(env, m(minutes))
+    rows = [(b.app, b.start_utc, b.active_minutes()) for b in env["created"]]
+    assert sorted(rows) == [
+        ("Chromium", m(0), 17),
+        ("Code", m(45), 15),
+        ("Telegram", m(-10), 37),
+    ]
+
+
+def test_call_rule_can_be_switched_off(clipping_env):
+    env = clipping_env
+    env["cfg"].activitywatch.call_patterns = []
+    env["events"].append(("Chromium", CALL_TITLE, T0, T0 + timedelta(minutes=20)))
+    env["afk"].append((T0 + timedelta(minutes=5), T0 + timedelta(minutes=20)))
+    _sync_at(env, T0 + timedelta(minutes=90))
+    assert [b.active_minutes() for b in env["created"]] == [5]

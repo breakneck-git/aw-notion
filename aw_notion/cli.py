@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from notion_client.errors import HTTPResponseError
 
 from .activitywatch import ActivityWatchClient
-from .blocks import cluster_blocks, compute_focus_blocks
+from .blocks import afk_without_calls, call_spans, cluster_blocks, compute_focus_blocks
 from .config import load_config
 from .git_context import find_git_branch
 from .health import check_health
@@ -205,17 +205,30 @@ def _run_sync(dry_run: bool, since: str | None, debug: bool = False) -> None:
     lookback = timedelta(
         seconds=max(cfg.activitywatch.merge_gap_sec, cfg.activitywatch.cluster_gap_sec)
     )
-    start = commit_from - lookback - FETCH_MARGIN
-    settled_before = now - lookback
+    # The sight of a call up to call_gap earlier decides what was AFK there.
+    call_gap = timedelta(
+        seconds=cfg.activitywatch.call_gap_sec if cfg.activitywatch.call_patterns else 0
+    )
+    start = commit_from - lookback - call_gap - FETCH_MARGIN
 
     window_events, afk_events = aw.get_all_events(
         start, now, browser_apps=cfg.activitywatch.browser_apps
     )
+    calls = call_spans(
+        window_events,
+        cfg.activitywatch.call_patterns,
+        gap_sec=cfg.activitywatch.call_gap_sec,
+    )
+    # A call last seen less than call_gap ago may still be on, which would turn
+    # the AFK since then into active time: nothing after that sight is final.
+    settled_before = now - lookback
+    if calls and calls[-1][1] > now - call_gap:
+        settled_before = min(now, calls[-1][1]) - lookback
     # min_duration applied below, after clustering and the open/settled split:
     # a piece too short on its own may still be part of a long enough activity.
     pieces = compute_focus_blocks(
         window_events,
-        afk_events,
+        afk_without_calls(afk_events, calls),
         afk_threshold_sec=cfg.activitywatch.afk_threshold_min * 60,
         merge_gap_sec=cfg.activitywatch.merge_gap_sec,
         min_duration_sec=0,

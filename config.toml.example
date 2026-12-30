@@ -54,6 +54,15 @@ cluster_gap_sec = 1800
 #     "Arc", "Vivaldi", "Comet", "Chrome Canary",
 # ]
 
+# No mouse or keyboard input during a call is counted as listening, not as AFK.
+# A call window is recognised by these regexes (title or URL, case-insensitive);
+# the call lasts while such a window comes back to the front within call_gap_sec,
+# whatever is in front in between. Rows from a call are written only after that
+# long. The default covers Yandex Telemost, Zoom and Google Meet in a browser;
+# setting the list replaces it, [] turns the rule off.
+# call_patterns = ['meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}', '^zoom meeting']
+# call_gap_sec = 1800
+
 # Optional dead-man signal: this URL is requested after every completed sync, so
 # a push monitor on another host (e.g. Uptime Kuma) alerts when syncs stop.
 # Unset = off. The URL usually embeds a secret token: keep it out of git.

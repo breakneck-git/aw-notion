@@ -1,4 +1,5 @@
 import hashlib
+import re
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -70,6 +71,60 @@ def _afk_overlap_seconds(
         if hi > lo:
             total += (hi - lo).total_seconds()
     return total
+
+
+# A longer silence is not listening: the call window was left open.
+_MAX_CALL_SILENCE = timedelta(hours=2)
+
+
+def call_spans(
+    window_events: list[AWEvent], patterns: list[str], *, gap_sec: int
+) -> list[tuple[datetime, datetime]]:
+    """When the user was on a call: from one sight of a call window (title or
+    URL matches a pattern) to the last one that follows within `gap_sec`. In
+    between, other windows may be in front."""
+    if not patterns:
+        return []
+    call = re.compile("|".join(f"(?:{p})" for p in patterns), re.IGNORECASE)
+    gap = timedelta(seconds=gap_sec)
+    seen = _merge_intervals(
+        [
+            (e.timestamp, e.timestamp + timedelta(seconds=e.duration))
+            for e in window_events
+            if call.search(e.title) or (e.url and call.search(e.url))
+        ]
+    )
+    joined = _merge_intervals([(s, e + gap) for s, e in seen])
+    return [(s, e - gap) for s, e in joined]
+
+
+def afk_without_calls(
+    afk_events: list[AFKEvent], calls: list[tuple[datetime, datetime]]
+) -> list[AFKEvent]:
+    """AFK events with the calls cut out: no input during a call is listening,
+    not absence."""
+    if not calls:
+        return afk_events
+    out = [e for e in afk_events if e.status != "afk"]
+    away = _merge_intervals(
+        [
+            (e.timestamp, e.timestamp + timedelta(seconds=e.duration))
+            for e in afk_events
+            if e.status == "afk"
+        ]
+    )
+    for start, end in away:
+        cursor = start
+        if end - start <= _MAX_CALL_SILENCE:
+            for c_start, c_end in calls:
+                if c_end <= cursor or c_start >= end:
+                    continue
+                if c_start > cursor:
+                    out.append(AFKEvent(cursor, (c_start - cursor).total_seconds(), "afk"))
+                cursor = min(c_end, end)
+        if end > cursor:
+            out.append(AFKEvent(cursor, (end - cursor).total_seconds(), "afk"))
+    return out
 
 
 def compute_focus_blocks(
